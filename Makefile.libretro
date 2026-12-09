@@ -4,6 +4,7 @@ ENDIANNESS_DEFINES=
 SIGNED_CHAR=0
 HAVE_NTSC=1
 HAVE_HDPACK=1
+EMULATORJS_THREADS ?= 0
 WANT_32BPP=0
 
 SPACE :=
@@ -428,7 +429,12 @@ else ifneq (,$(findstring armv,$(platform)))
 else ifeq ($(platform), emscripten)
 	TARGET := $(TARGET_NAME)_libretro_$(platform).bc
 	STATIC_LINKING=1
-    WANT_32BPP := 1
+	ifeq ($(EMULATORJS_THREADS), 1)
+		LDFLAGS += -pthread
+		CFLAGS += -pthread
+		CXXFLAGS += -pthread
+	endif
+	WANT_32BPP := 1
 
 # GCW0
 else ifeq ($(platform), gcw0)
@@ -716,8 +722,13 @@ else
       CFLAGS     += -MT
       CXXFLAGS   += -MT
 	endif
-      CFLAGS     += -O2 -DNDEBUG
-      CXXFLAGS   += -O2 -DNDEBUG
+      ifeq ($(platform), emscripten)
+         CFLAGS     += -O3 -DNDEBUG
+         CXXFLAGS   += -O3 -DNDEBUG
+      else
+         CFLAGS     += -O2 -DNDEBUG
+         CXXFLAGS   += -O2 -DNDEBUG
+      endif
 endif
 
 ifneq ($(SANITIZER),)
