@@ -26,6 +26,10 @@
 static uint8_t bufit[0x66];
 static uint8_t ksmode;
 static uint8_t ksindex;
+/* $4016 bit 2, as last written. While it is 0 the keyboard's outputs are inactive and
+ * read as 0, so another device on $4017 D1-D4 (a Vaus on port 2) can be read. A strobe
+ * resets the row and column but not this latch. */
+static uint8_t ksenable;
 
 static const uint16_t matrix[13][2][4] =
 {
@@ -46,6 +50,7 @@ static const uint16_t matrix[13][2][4] =
 
 static void FP_FASTAPASS(1) SuborKB_Write(uint8_t v) {
 	v >>= 1;
+	ksenable = v & 2;
 	if (v & 2) {
 		if ((ksmode & 1) && !(v & 1))
 			ksindex = (ksindex + 1) % 13;
@@ -54,7 +59,7 @@ static void FP_FASTAPASS(1) SuborKB_Write(uint8_t v) {
 }
 
 static uint8_t FP_FASTAPASS(2) SuborKB_Read(int w, uint8_t ret) {
-	if (w) {
+	if (w && ksenable) {
 		int x;
 
 		ret &= ~0x1E;
@@ -79,6 +84,6 @@ static INPUTCFC SuborKB = { SuborKB_Read, SuborKB_Write, SuborKB_Strobe, SuborKB
 
 INPUTCFC *FCEU_InitSuborKB(void) {
 	memset(bufit, 0, sizeof(bufit));
-	ksmode = ksindex = 0;
+	ksmode = ksindex = ksenable = 0;
 	return(&SuborKB);
 }
