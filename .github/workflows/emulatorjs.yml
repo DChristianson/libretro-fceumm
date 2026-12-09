@@ -1,0 +1,142 @@
+# Builds this fork of FCEUmm as EmulatorJS cores and packages them with the matching EmulatorJS
+# front end, for the Enkidu page of TIAMAT (https://github.com/DChristianson/tiamat), which pins a
+# release of this bundle by URL and SHA-256 instead of keeping the files in its own repo.
+#
+# Every input is pinned, so a rebuild of the same commit is the same bundle:
+#   - EmulatorJS/build at the commit that built EmulatorJS 4.3.0-pre's cores (2026-05-17), with
+#     cores.json pointed at this checkout instead of EmulatorJS's fork of libretro-fceumm
+#   - EmulatorJS/RetroArch (the web frontend linked into each core) at the commit that build used
+#   - Emscripten at the version EmulatorJS/build's build_env.sh installs
+#   - the EmulatorJS 4.3.0-pre front end from its CDN, checked by SHA-256
+#
+# Push a tag named enkidu-v* to publish a release with the bundle; any other run uploads it as a
+# workflow artifact only.
+name: EmulatorJS cores (Enkidu)
+
+on:
+  push:
+    branches: [enkidu]
+    tags: ['enkidu-v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write # to publish the release on tags
+
+env:
+  EJS_BUILD_SHA: 7f4d2d7354d7b25766bf5229f8a5c4b121515a68
+  EJS_RETROARCH_SHA: 5a21e08a5de7649cfa6416d6843c0c40de27714e
+  EMSDK_VERSION: 3.1.74
+  EJS_VERSION: 4.3.0-pre
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Check out this fork
+        uses: actions/checkout@v4
+        with:
+          path: fceumm
+
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full jq zip
+
+      - name: Install Emscripten ${{ env.EMSDK_VERSION }}
+        run: |
+          git clone --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk.git
+          ./emsdk/emsdk install "$EMSDK_VERSION"
+          ./emsdk/emsdk activate "$EMSDK_VERSION"
+
+      - name: Check out EmulatorJS/build
+        uses: actions/checkout@v4
+        with:
+          repository: EmulatorJS/build
+          ref: ${{ env.EJS_BUILD_SHA }}
+          path: ejs-build
+
+      - name: Check out EmulatorJS/RetroArch
+        uses: actions/checkout@v4
+        with:
+          repository: EmulatorJS/RetroArch
+          ref: ${{ env.EJS_RETROARCH_SHA }}
+          path: ejs-build/compile/RetroArch
+
+      # build.sh clones RetroArch, EmulatorJS and the core only when their folders are missing, then
+      # runs `git pull` in each, which fails harmlessly on these detached checkouts. Its EmulatorJS
+      # clone is never used (cores are written to compile/EmulatorJS/data/cores), so an empty folder
+      # stands in for it.
+      - name: Point the build at this checkout
+        run: |
+          mkdir -p ejs-build/compile/RetroArch/EmulatorJS
+          cp -a fceumm ejs-build/compile/fceumm
+          jq --arg repo "https://github.com/${GITHUB_REPOSITORY}" \
+            'map(if .name == "fceumm" then (.repo = $repo | del(.branch)) else . end)' \
+            ejs-build/cores.json > cores.json
+          mv cores.json ejs-build/cores.json
+          jq '.[] | select(.name == "fceumm")' ejs-build/cores.json
+
+      - name: Build the fceumm cores
+        working-directory: ejs-build
+        run: |
+          source ../emsdk/emsdk_env.sh
+          bash build.sh --core=fceumm
+          ls -la output
+          test -f output/fceumm-wasm.data
+          test -f output/fceumm-legacy-wasm.data
+
+      - name: Show the build logs
+        if: failure()
+        run: tail -n 200 ejs-build/output/logs/* || true
+
+      - name: Package the bundle
+        run: |
+          set -eu
+          b=bundle/emulatorjs
+          mkdir -p "$b/compression" "$b/cores/reports"
+          cdn="https://cdn.emulatorjs.org/${EJS_VERSION}/data"
+          fetch() { curl -fsSL -o "$b/$1" "$cdn/$1"; }
+          fetch loader.js
+          fetch emulator.min.js
+          fetch emulator.min.css
+          fetch version.json
+          fetch compression/extract7z.js
+          curl -fsSL -o "$b/LICENSE" "https://raw.githubusercontent.com/EmulatorJS/EmulatorJS/v${EJS_VERSION}/LICENSE"
+          (cd "$b" && sha256sum -c - <<'EOF'
+          b9c06630025602e0826e32d40d76336bfcee1a96a4cbddfc2e1d7551096bc8a1  loader.js
+          b5f88bdfc57c11b76e20e7393c51e2257efde7637e48565be702e0d6590fb5ea  emulator.min.js
+          6c7b0ae656c00b8f5c2aabd662fa19c5fbf30119634a63782ad7567f9fb95627  emulator.min.css
+          d8991427000a96fb97daefdb62178071e9bbff911760706148e584ae8d69f9e7  version.json
+          4ac9933b995a516cb6b3ca4027db860278372a20c21c405d93ceb1998498853a  compression/extract7z.js
+          bad9f6b3ad5c6f4f0e7ff9f70960676e2d1d8111325c64821190d854cb702fd8  LICENSE
+          EOF
+          )
+          cp ejs-build/output/fceumm-wasm.data ejs-build/output/fceumm-legacy-wasm.data "$b/cores/"
+          cp ejs-build/output/reports/fceumm.json "$b/cores/reports/"
+          cp fceumm/Copying "$b/cores/fceumm.LICENSE.txt"
+          cat > "$b/BUILD.txt" <<EOF
+          EmulatorJS ${EJS_VERSION} front end (https://cdn.emulatorjs.org/${EJS_VERSION}/data/), GPL-3.0: LICENSE
+          FCEUmm cores built from https://github.com/${GITHUB_REPOSITORY} at ${GITHUB_SHA}, GPL-2.0: cores/fceumm.LICENSE.txt
+            with EmulatorJS/build ${EJS_BUILD_SHA}, EmulatorJS/RetroArch ${EJS_RETROARCH_SHA}, Emscripten ${EMSDK_VERSION}
+          EOF
+          name="enkidu-emulatorjs-${GITHUB_REF_NAME//\//-}"
+          (cd bundle && zip -qrX "../$name.zip" emulatorjs)
+          sha256sum "$name.zip" | tee "$name.zip.sha256"
+          echo "BUNDLE=$name" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUNDLE }}
+          path: |
+            ${{ env.BUNDLE }}.zip
+            ${{ env.BUNDLE }}.zip.sha256
+
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/enkidu-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$BUNDLE.zip" "$BUNDLE.zip.sha256" \
+            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes "EmulatorJS ${EJS_VERSION} front end and FCEUmm cores (normal and legacy) built from ${GITHUB_SHA}, for TIAMAT's Enkidu page. See BUILD.txt in the zip."
